@@ -141,17 +141,19 @@ mktempdir(@__DIR__) do test_dir
     registry_tasks = [Threads.@spawn LocalPackageServer.get_registries(config, server)
                       for _ in 1:8]
     update_tasks = [Threads.@spawn update_registries(config) for _ in 1:4]
-    fetches = [LocalPackageServer.cached_fetch_resource(config, resource)
-               for resource in package_resources]
+    fetch_tasks = map(package_resources) do resource
+        f = LocalPackageServer.cached_fetch_resource(config, resource)
+        f isa LocalPackageServer.FetchInProgress || return nothing
+        # Close the reader right away. When the fetch task finishes it
+        # moves the temporary file into place, and Windows refuses to
+        # rename a file that is open.
+        close(f.io)
+        return f.state.task
+    end
     registry_hashes = fetch.(registry_tasks)
     @test length(unique(registry_hashes)) == 1
     foreach(fetch, update_tasks)
-    for f in fetches
-        if f isa LocalPackageServer.FetchInProgress
-            wait(f.state.task)
-            close(f.io)
-        end
-    end
+    foreach(wait, filter(!isnothing, fetch_tasks))
     for resource in package_resources
         @test isfile(cache_path(config, resource))
     end

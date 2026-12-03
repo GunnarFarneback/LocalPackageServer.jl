@@ -63,34 +63,40 @@ const REGISTRY_HASHES = Dict{String,String}()
 
 const last_registry_update = Ref{Float64}(0)
 
+# Concurrent `/registries` requests must not update `REGISTRY_HASHES`
+# or write the `registries` file at the same time.
+const registry_update_lock = ReentrantLock()
+
 function update_registries(config)
-    t = time()
-    if t < last_registry_update[] + config.min_time_between_registry_updates
-        return
-    end
+    lock(registry_update_lock) do
+        t = time()
+        if t < last_registry_update[] + config.min_time_between_registry_updates
+            return
+        end
 
-    changed = false
-    # Collect current registry hashes from servers.
-    for server in config.storage_servers
-        for (uuid, hash) in get_registries(config, server)
-            if get(REGISTRY_HASHES, uuid, "") != hash
-                REGISTRY_HASHES[uuid] = hash
-                changed = true
+        changed = false
+        # Collect current registry hashes from servers.
+        for server in config.storage_servers
+            for (uuid, hash) in get_registries(config, server)
+                if get(REGISTRY_HASHES, uuid, "") != hash
+                    REGISTRY_HASHES[uuid] = hash
+                    changed = true
+                end
             end
         end
-    end
 
-    # Write new registry info to file.
-    if changed
-        write_atomic(joinpath(config.cache_dir, "registries")) do temp_file, io
-            for uuid in sort!(collect(keys(REGISTRY_HASHES)))
-                hash = REGISTRY_HASHES[uuid]
-                println(io, "/registry/$uuid/$hash")
+        # Write new registry info to file.
+        if changed
+            write_atomic(joinpath(config.cache_dir, "registries")) do temp_file, io
+                for uuid in sort!(collect(keys(REGISTRY_HASHES)))
+                    hash = REGISTRY_HASHES[uuid]
+                    println(io, "/registry/$uuid/$hash")
+                end
+                return true
             end
-            return true
         end
+        last_registry_update[] = t
     end
-    last_registry_update[] = t
     return
 end
 

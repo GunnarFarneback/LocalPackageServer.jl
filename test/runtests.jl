@@ -126,4 +126,35 @@ mktempdir(@__DIR__) do test_dir
     @test isdir(dir)
     git = gitcmd(dir, TEST_GITCONFIG)
     @test readchomp(`$git rev-parse --verify HEAD:`) == hash
+
+    # Concurrent requests must not run git commands on the same local
+    # clone at the same time. Start from scratch so that the clones
+    # have to be created while other tasks are also using them.
+    rm(config.git_clones_dir, recursive = true)
+    rm(config.cache_dir, recursive = true)
+    mkpath(config.cache_dir)
+    first_test_git = gitcmd(first_test_dir, TEST_GITCONFIG)
+    first_test_hash = readchomp(`$first_test_git rev-parse --verify HEAD:`)
+    package_resources = ["/package/$(first_test_uuid)/$(first_test_hash)",
+                         "/package/$(images_uuid)/$(hash)"]
+    server = only(config.storage_servers)
+    registry_tasks = [Threads.@spawn LocalPackageServer.get_registries(config, server)
+                      for _ in 1:8]
+    update_tasks = [Threads.@spawn update_registries(config) for _ in 1:4]
+    fetches = [LocalPackageServer.cached_fetch_resource(config, resource)
+               for resource in package_resources]
+    registry_hashes = fetch.(registry_tasks)
+    @test length(unique(registry_hashes)) == 1
+    foreach(fetch, update_tasks)
+    for f in fetches
+        if f isa LocalPackageServer.FetchInProgress
+            wait(f.state.task)
+            close(f.io)
+        end
+    end
+    for resource in package_resources
+        @test isfile(cache_path(config, resource))
+    end
+    @test readchomp(joinpath(config.cache_dir, "registries")) ==
+          "/registry/$(registry_uuid)/$(only(values(first(registry_hashes))))"
 end
